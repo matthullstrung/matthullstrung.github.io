@@ -1,249 +1,178 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import type { CSSProperties } from "react";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import PageNav, { Arrow } from "../components/PageNav";
+import { approach, linkedin } from "../components/portfolio";
+import { flightStart, journeyEnd, journeyProgress, stops } from "../components/journey";
 
-const DotSpaceExperience = dynamic(() => import("../components/DotSpaceExperience"), {
-  ssr: false,
-  loading: () => (
-    <div className="scene-loading" aria-hidden="true">
-      <span>Loading orbital scene</span>
-    </div>
-  )
-});
+const DotSpaceExperience = dynamic(() => import("../components/DotSpaceExperience"), { ssr: false });
 
-const phases = [
-  {
-    label: "AI Engineer",
-    title: "Matt Hullstrung",
-    eyebrow: "Builder / product thinker / problem solver",
-    note: "Scroll to enter the work."
-  },
-  {
-    label: "Signal",
-    title: "Find the problem beneath the request.",
-    eyebrow:
-      "I listen across users, leadership, domain experts, and technical reality, separating the proposed solution from the problem actually worth solving.",
-    note: "Gather the signals that matter."
-  },
-  {
-    label: "Direction",
-    title: "Turn insight into a defensible next move.",
-    eyebrow:
-      "I combine evidence, product judgment, and engineering perspective to decide what to build, why it matters, and how success will be measured.",
-    note: "Shape insight into a clear priority."
-  },
-  {
-    label: "Momentum",
-    title: "Build with intent. Prove it in motion.",
-    eyebrow:
-      "I ship focused work, measure its real-world impact, and carry what I learn into the next decision.",
-    note: "Move the cursor through the trench."
-  },
-  {
-    label: "Next",
-    title: "Explore the work.",
-    eyebrow: "Projects, experience, and the thinking behind the systems I build.",
-    note: "Choose your next destination."
-  }
-];
+const labels = ["Introduction", ...approach.map(p => p.label), "Contact"];
+
+function scrollToStop(index: number, animate: boolean) {
+  const max = document.documentElement.scrollHeight - window.innerHeight;
+  window.scrollTo({ top: stops[index] * max / journeyEnd, behavior: animate ? "smooth" : "instant" });
+}
 
 export default function Home() {
-  const [introReady, setIntroReady] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [pointer, setPointer] = useState({ x: 0, y: 0 });
-  const [hyperdrive, setHyperdrive] = useState(false);
-  const [finalSlide, setFinalSlide] = useState(false);
-  const targetProgress = useRef(0);
-  const launchReady = progress >= 0.97;
+  const [motion, setMotion] = useState(false);
+  const [available, setAvailable] = useState(false);
+  const [phase, setPhase] = useState(0);
+  const [launching, setLaunching] = useState(false);
+  const [countdown, setCountdown] = useState(0);
+  const stage = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const introTimer = window.setTimeout(() => setIntroReady(true), 1800);
-    let frame = 0;
-    let displayedProgress = 0;
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const supported = !!document.createElement("canvas").getContext("webgl2");
+    const sync = () => setMotion(supported && !preference.matches);
+    setAvailable(supported);
+    sync();
+    preference.addEventListener("change", sync);
+    return () => preference.removeEventListener("change", sync);
+  }, []);
 
-    const animate = () => {
-      const distance = targetProgress.current - displayedProgress;
-      displayedProgress = Math.abs(distance) < 0.0001 ? targetProgress.current : displayedProgress + distance * 0.14;
-      setProgress(displayedProgress);
-      document.documentElement.style.setProperty("--mission-progress", displayedProgress.toFixed(4));
-      frame = displayedProgress === targetProgress.current ? 0 : window.requestAnimationFrame(animate);
-    };
-
+  useEffect(() => {
     const update = () => {
-      const scrollMax = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      targetProgress.current = Math.min(1, Math.max(0, window.scrollY / scrollMax));
-      if (!frame) frame = window.requestAnimationFrame(animate);
+      const fraction = journeyProgress();
+      stage.current?.style.setProperty("--orbit", String(Math.max(0, 1 - fraction * 5)));
+      const next = fraction < 0.18 ? 0 : fraction < 0.49 ? 1 : fraction < 0.76 ? 2 :
+        fraction < 0.935 ? 3 : fraction < flightStart || !motion ? 4 : 5;
+      setPhase(next);
+      if (next !== 5) setLaunching(false);
     };
-
+    const launch = () => scrollToStop(5, motion);
+    const consoleWindow = window as Window & { launch?: () => void };
+    consoleWindow.launch = launch;
     update();
     window.addEventListener("scroll", update, { passive: true });
     window.addEventListener("resize", update);
-
     return () => {
-      window.clearTimeout(introTimer);
-      window.cancelAnimationFrame(frame);
+      delete consoleWindow.launch;
       window.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
     };
-  }, []);
+  }, [motion]);
+
+  const inFlight = phase === 5 && motion;
+  const piloting = inFlight && !launching;
+  const backToTop = phase === 4 && !motion;
+
+  const returnToOrbit = () => {
+    scrollToStop(0, false);
+    setLaunching(false);
+    setPhase(0);
+  };
 
   useEffect(() => {
-    if (!launchReady) {
-      setHyperdrive(false);
-      setFinalSlide(false);
-      return;
-    }
-
-    const timer = window.setTimeout(() => setHyperdrive(true), 1400);
-    return () => window.clearTimeout(timer);
-  }, [launchReady]);
-
-  useEffect(() => {
-    if (!hyperdrive) return;
-    const timer = window.setTimeout(() => setFinalSlide(true), 3300);
-    return () => window.clearTimeout(timer);
-  }, [hyperdrive]);
-
-  useEffect(() => {
-    const updatePointer = (event: PointerEvent) => {
-      setPointer({
-        x: event.clientX / window.innerWidth - 0.5,
-        y: event.clientY / window.innerHeight - 0.5
-      });
+    if (!piloting) return;
+    setCountdown(0);
+    let lastInput = performance.now();
+    const reset = () => {
+      lastInput = performance.now();
+      setCountdown(0);
     };
-
-    window.addEventListener("pointermove", updatePointer, { passive: true });
-    return () => window.removeEventListener("pointermove", updatePointer);
-  }, []);
-
-  useEffect(() => {
-    const launch = () => {
-      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
-      return "Mission scroll accepted.";
+    const onKey = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || event.repeat || event.target instanceof HTMLButtonElement) return;
+      event.preventDefault();
+      setLaunching(true);
     };
+    const timer = window.setInterval(() => {
+      if (document.hidden) return reset();
+      const left = Math.ceil(10 - (performance.now() - lastInput) / 1000);
+      if (left <= 0) setLaunching(true);
+      else setCountdown(left <= 3 ? left : 0);
+    }, 150);
+    const events = ["pointermove", "pointerdown", "touchmove", "scroll", "focus"];
+    for (const event of events) window.addEventListener(event, reset, { passive: true });
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.clearInterval(timer);
+      for (const event of events) window.removeEventListener(event, reset);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [piloting]);
 
-    console.log("Mission console online. Type launch() to scrub to orbit.");
-    (window as typeof window & { launch?: () => string }).launch = launch;
-  }, []);
-
-  const phaseIndex = finalSlide ? 4 : progress < 0.16 ? 0 : progress < 0.5 ? 1 : progress < 0.72 ? 2 : 3;
-  const phase = phases[phaseIndex];
-  const phaseBounds = [[0, 0.16], [0.16, 0.5], [0.5, 0.72], [0.72, 0.97]][Math.min(phaseIndex, 3)];
-  const phaseProgress = Math.min(1, Math.max(0, (progress - phaseBounds[0]) / (phaseBounds[1] - phaseBounds[0])));
-  const fadeIn = phaseIndex === 0 ? 1 : Math.min(1, phaseProgress / 0.24);
-  const fadeOut = Math.min(1, (1 - phaseProgress) / 0.28);
-  const copyOpacity = finalSlide ? 1 : Math.min(fadeIn, fadeOut);
-  const copyY = phaseProgress < 0.5 ? (1 - copyOpacity) * 18 : (copyOpacity - 1) * 14;
-  const interactive = Math.min(1, Math.max(0, (progress - 0.78) / 0.2));
-  const flareX = 51 + Math.sin(progress * Math.PI * 1.2) * 7 + pointer.x * interactive * 24;
-  const flareY = 48 + progress * 8 + pointer.y * interactive * 18;
-  const experienceStyle = {
-    "--progress": progress,
-    "--phase": phaseIndex,
-    "--flare-opacity": 0.28 + progress * 0.58,
-    "--grain-opacity": 0.07 + progress * 0.16,
-    "--scene-blur": "0px",
-    "--scene-scale": 1 + progress * 0.028,
-    "--progress-width": `${progress * 100}%`,
-    "--flare-x": `${flareX}%`,
-    "--flare-y": `${flareY}%`,
-    "--flare-ghost-x": `${100 - flareX}%`,
-    "--flare-ghost-y": `${100 - flareY}%`,
-    "--dock-opacity": progress > 0.62 ? 1 : 0,
-    "--dock-y": `${progress > 0.62 ? 0 : 18}px`,
-    "--game-opacity": !hyperdrive && progress > 0.86 ? 1 : 0,
-    "--copy-opacity": copyOpacity,
-    "--copy-y": `${copyY}px`
-  } as CSSProperties;
+  const step = approach[phase - 1];
 
   return (
-    <main className={`site home-experience${hyperdrive ? " is-hyperdrive" : ""}${finalSlide ? " is-final" : ""}`} style={experienceStyle}>
-      <section className="hero" aria-label="Interactive orbital portfolio introduction">
-        <div className="hero-stage">
-          <DotSpaceExperience hyperdrive={hyperdrive} />
-          <div className="launch-black" aria-hidden="true" />
-          <div className="orbital-flare" aria-hidden="true" />
-          <div className="hyperdrive-flash" aria-hidden="true" />
-          <div className="light-leaks" aria-hidden="true" />
-          <div className="film-grain" aria-hidden="true" />
-          <div className="visor-vignette" aria-hidden="true" />
-
-          <header className="home-chrome" aria-label="Primary navigation">
-            <a className="mark" href="/" aria-label="Home">
-              MH
-            </a>
-            <nav className="home-nav" aria-label="Portfolio pages">
-              <a href="/projects">Projects</a>
-              <a href="/resume">Resume</a>
-              <a href="/experience">Experience</a>
-              <a href="/contact">Contact</a>
-            </nav>
-          </header>
-
-          <div key={phaseIndex} className={`${introReady ? "transmission open" : "transmission"} ${finalSlide ? "final-copy" : phaseIndex === 0 ? "identity-copy" : "process-copy"}`}>
-            <p>{phase.label}</p>
-            <h1>{phase.title}</h1>
-            <span className="transmission-summary">{phase.eyebrow}</span>
-          </div>
-
-          <aside className="mission-readout" aria-label="Mission readout">
-            <span>Scroll telemetry</span>
-            <strong>{Math.round(progress * 100).toString().padStart(2, "0")}%</strong>
-            <p>{phase.note}</p>
-            <div className="progress-rail" aria-hidden="true">
-              <i />
+    <main className="journey">
+      <div ref={stage} className={`stage phase-${phase}${inFlight ? " flying" : ""}${launching ? " launching" : ""}${motion ? "" : " still"}`}>
+        <div className="sky" aria-hidden="true" />
+        <div className="planet-poster" aria-hidden="true" />
+        {motion && <DotSpaceExperience inFlight={inFlight} hyperdrive={launching} onOrbit={returnToOrbit} />}
+        <div className="shade" aria-hidden="true" />
+        <PageNav />
+        {inFlight ? (
+          <div className="flight-zone" aria-hidden="true" />
+        ) : <div className="story" key={phase}>
+          {phase === 0 ? (
+            <>
+              <p className="eyebrow">Product-minded AI engineer</p>
+              <h1>Matt<br />Hullstrung<span>.</span></h1>
+              <p className="summary">Builder. Product thinker. Problem solver.</p>
+              <div className="actions">
+                <button className="primary" onClick={() => scrollToStop(1, motion)}>How I work <Arrow direction="down" /></button>
+                <a href={linkedin}>LinkedIn <Arrow /></a>
+              </div>
+            </>
+          ) : step ? (
+            <>
+              <p className="eyebrow">{step.label}</p>
+              <h1>{step.title}<span>.</span></h1>
+              <p className="summary">{step.summary}</p>
+            </>
+          ) : (
+            <>
+              <p className="eyebrow">Contact</p>
+              <h1>Let’s talk<span>.</span></h1>
+              <p className="summary">What problem are you trying to solve? I’d love to hear what you’re building and where AI might help.</p>
+              <div className="actions">
+                <a className="primary" href={linkedin}>LinkedIn <Arrow /></a>
+                <Link href="/experience/">More about me <Arrow direction="right" /></Link>
+              </div>
+            </>
+          )}
+        </div>}
+        {inFlight ? (
+          <footer key="flight" className="controls flight-controls">
+            <button className="circle" aria-label="Back to contact" onClick={() => scrollToStop(4, motion)}>
+              <Arrow direction="up" />
+            </button>
+            <div className="flight-instructions" aria-live="polite">
+              <strong>{launching ? "Hyperdrive" : "Free flight"}</strong>
+              {!launching && (countdown ? <span>Launching in {countdown}…</span> :
+                <><span className="mouse-tip">Move your cursor to steer</span><span className="touch-tip">Drag to steer</span></>)}
             </div>
-          </aside>
-
-          <div className="constellation-map" aria-hidden="true">
-            {Array.from({ length: 18 }).map((_, index) => (
-              <i
-                key={index}
-                style={
-                  {
-                    "--x": `${(index * 73) % 100}%`,
-                    "--y": `${(index * 41) % 100}%`,
-                    "--drift": `${progress * -42}px`
-                  } as CSSProperties
-                }
-              />
+            {!launching && (
+              <button className="primary" onClick={() => setLaunching(true)}>
+                Hyperdrive <kbd>Space</kbd><Arrow direction="right" />
+              </button>
+            )}
+          </footer>
+        ) : <footer key="navigation" className="controls">
+          <button className="next-stop" onClick={() => scrollToStop(backToTop ? 0 : phase + 1, motion)}>
+            <span className="circle"><Arrow direction={backToTop ? "up" : "down"} /></span>
+            {phase === 0 ? "Scroll to explore" : backToTop ? "Back to top" : phase === 4 ? "Take the controls" : phase === 3 ? "Let’s talk" : "Keep exploring"}
+          </button>
+          <nav className="chapters" aria-label="Jump to section">
+            <span>0{phase + 1}</span>
+            {labels.map((label, index) => (
+              <button key={label} aria-label={label} title={label} aria-current={phase === index ? "step" : undefined} onClick={() => scrollToStop(index, motion && index !== 4)} />
             ))}
-          </div>
-
-          {finalSlide ? (
-            <nav className="final-destinations" aria-label="Explore portfolio">
-              <a href="/projects">
-                <span>01</span>
-                <strong>Projects</strong>
-                <small>Selected systems and product work</small>
-              </a>
-              <a href="/resume">
-                <span>02</span>
-                <strong>Resume</strong>
-                <small>Experience, capabilities, and impact</small>
-              </a>
-              <a href="/experience">
-                <span>03</span>
-                <strong>Experience</strong>
-                <small>How I work across the product lifecycle</small>
-              </a>
-              <a href="/contact">
-                <span>04</span>
-                <strong>Contact</strong>
-                <small>Start a conversation</small>
-              </a>
-            </nav>
-          ) : null}
-
-          <div className="trench-hud" aria-hidden="true">
-            <span>Trench run</span>
-            <b>Move cursor left / right</b>
-            <i />
-          </div>
-        </div>
-      </section>
+            <span>05</span>
+          </nav>
+          {available && (
+            <button className="circle motion" aria-label={motion ? "Pause animation" : "Play animation"} title={motion ? "Pause animation" : "Play animation"} onClick={() => setMotion(!motion)}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                <path d={motion ? "M4 3h2.5v10H4zm5.5 0H12v10H9.5z" : "M4 2l10 6-10 6z"} />
+              </svg>
+            </button>
+          )}
+        </footer>}
+      </div>
     </main>
   );
 }

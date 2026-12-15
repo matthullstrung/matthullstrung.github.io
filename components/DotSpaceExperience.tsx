@@ -1,17 +1,25 @@
 "use client";
 
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { fragmentShader, makeFlightGeometry, vertexShader } from "./flightGeometry";
+import { boostLead, createLaunch, cameraDistance as FLIGHT_DISTANCE, cameraY as FLIGHT_CAMERA_Y, orbitTime, starTime, type Launch } from "./launch";
+import { engineX, engineZ, hullTriangles } from "./spaceplane";
+import { journeyProgress } from "./journey";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   AdditiveBlending,
   BufferGeometry,
   Color,
+  DoubleSide,
   Float32BufferAttribute,
-  LineBasicMaterial,
-  LineSegments,
-  PerspectiveCamera,
+  Group,
+  Mesh,
   Points,
-  PointsMaterial
+  PointsMaterial,
+  ShaderMaterial,
+  Quaternion,
+  Vector2,
+  Vector3
 } from "three";
 
 const COUNT = 16000;
@@ -66,8 +74,7 @@ function usePageScroll() {
 
   useEffect(() => {
     const update = () => {
-      const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      progress.current = Math.min(1, Math.max(0, window.scrollY / max));
+      progress.current = Math.min(1, journeyProgress());
     };
 
     update();
@@ -83,12 +90,19 @@ function usePageScroll() {
 }
 
 function useGlobalPointer() {
-  const pointer = useRef({ x: 0, y: 0 });
+  const pointer = useRef({ x: 0, y: 0, lastMove: -Infinity, inside: false });
 
   useEffect(() => {
     const update = (clientX: number, clientY: number) => {
+      pointer.current.inside = true;
+      pointer.current.lastMove = performance.now();
       pointer.current.x = (clientX / window.innerWidth) * 2 - 1;
       pointer.current.y = -((clientY / window.innerHeight) * 2 - 1);
+    };
+    const leave = () => {
+      pointer.current.inside = false;
+      pointer.current.x = 0;
+      pointer.current.y = 0;
     };
     const updatePointer = (event: PointerEvent) => update(event.clientX, event.clientY);
     const updateTouch = (event: TouchEvent) => {
@@ -96,11 +110,19 @@ function useGlobalPointer() {
       if (touch) update(touch.clientX, touch.clientY);
     };
 
+    window.addEventListener("blur", leave);
+    document.addEventListener("pointerleave", leave);
+    window.addEventListener("touchend", leave);
+    window.addEventListener("touchcancel", leave);
     window.addEventListener("pointermove", updatePointer, { passive: true });
     window.addEventListener("pointerdown", updatePointer, { passive: true });
     window.addEventListener("touchstart", updateTouch, { passive: true });
     window.addEventListener("touchmove", updateTouch, { passive: true });
     return () => {
+      window.removeEventListener("blur", leave);
+      document.removeEventListener("pointerleave", leave);
+      window.removeEventListener("touchend", leave);
+      window.removeEventListener("touchcancel", leave);
       window.removeEventListener("pointermove", updatePointer);
       window.removeEventListener("pointerdown", updatePointer);
       window.removeEventListener("touchstart", updateTouch);
@@ -109,29 +131,6 @@ function useGlobalPointer() {
   }, []);
 
   return pointer;
-}
-
-function makePlanetPoint(i: number) {
-  const r1 = seeded(i);
-  const r2 = seeded(i + 99);
-  const r3 = seeded(i + 199);
-  const section = seeded(i + 299);
-
-  if (section < 0.34) {
-    const angle = r1 * Math.PI * 2;
-    const radius = 1.88 + r2 * 0.72;
-    return [Math.cos(angle) * radius, (r3 - 0.5) * 0.16, Math.sin(angle) * radius * 0.34];
-  }
-
-  const theta = Math.acos(1 - 2 * r1);
-  const phi = Math.PI * 2 * r2;
-  const radius = 0.86 + r3 * 0.07;
-
-  return [
-    Math.sin(theta) * Math.cos(phi) * radius,
-    Math.cos(theta) * radius,
-    Math.sin(theta) * Math.sin(phi) * radius * 0.82
-  ];
 }
 
 function makeExplodePoint(i: number) {
@@ -147,200 +146,162 @@ function makeExplodePoint(i: number) {
   ];
 }
 
-function makeShipPoint(i: number) {
-  const r1 = seeded(i + 700);
-  const r2 = seeded(i + 800);
-  const r3 = seeded(i + 900);
-  const section = seeded(i + 1000);
-
-  // Rear-view fighter: a compact engine, tapered fuselage, delta wings, and twin tail fins.
-  if (section < 0.09) {
-    const angle = r1 * Math.PI * 2;
-    const radius = 0.08 + Math.sqrt(r2) * 0.18;
-    return [Math.cos(angle) * radius * 1.12, -0.16 + Math.sin(angle) * radius * 0.76, 0.92 + (r3 - 0.5) * 0.08];
-  }
-
-  if (section < 0.63) {
-    const t = r1;
-    const z = 0.82 - t * 2.72;
-    const width = 0.12 + Math.sin(t * Math.PI) * 0.2 + (1 - t) * 0.06;
-    const height = 0.1 + Math.sin(t * Math.PI) * 0.12;
-    return [(r2 - 0.5) * width * 2, -0.1 + (r3 - 0.5) * height, z];
-  }
-
-  if (section < 0.88) {
-    const side = r1 > 0.5 ? 1 : -1;
-    const t = r2;
-    const z = 0.42 - t * 1.52;
-    const root = 0.14 + (1 - t) * 0.12;
-    const span = 0.22 + (1 - t) * 0.58;
-    return [side * (root + r3 * span), -0.18 - r3 * 0.1 + t * 0.07, z];
-  }
-
-  if (section < 0.96) {
-    const side = r1 > 0.5 ? 1 : -1;
-    return [side * (0.16 + r2 * 0.22), 0.02 + r3 * 0.36, 0.48 - r2 * 0.76];
-  }
-
-  if (section < 0.99) {
-    return [(r2 - 0.5) * 0.18, 0.04 + r3 * 0.13, -0.48 - r1 * 0.92];
-  }
-
-  const angle = r1 * Math.PI * 2;
-  const radius = r2 * 0.07;
-  return [Math.cos(angle) * radius, -0.08 + Math.sin(angle) * radius * 0.55, -1.94 - r3 * 0.18];
+function shipOffset(size: { width: number; height: number }, progress: number, steer: number, limit: number) {
+  const turn = ease(clamp01((progress - 0.78) / 0.14));
+  const compact = size.width < 761 && size.height > size.width;
+  const aspect = size.width / size.height;
+  const offset = compact ? 0 : aspect * 1.08;
+  const travel = Math.min(aspect * (compact ? 0.32 : 0.21), limit * (compact ? 0.25 : 0.11));
+  return offset + steer * turn * travel;
 }
 
-function ParticleSculpture({ tuning, hyperdrive }: { tuning: SceneTuning; hyperdrive: boolean }) {
+type SceneProps = { hyperdrive: boolean; inFlight: boolean; onOrbit: () => void };
+type FlightProps = SceneProps & { tuning: SceneTuning };
+
+function ParticleSculpture({ tuning, hyperdrive, inFlight, onOrbit, jump }: FlightProps & { jump: RefObject<number> }) {
   const progressRef = usePageScroll();
   const globalPointer = useGlobalPointer();
   const { size } = useThree();
-  const pointsRef = useRef<Points>(null);
-  const matRef = useRef<PointsMaterial>(null);
-  const hyperStart = useRef<number | null>(null);
+  const ship = useRef<Group>(null);
+  const mask = useRef<Mesh>(null);
+  const hull = useMemo(hullTriangles, []);
+  const steering = useMemo(() => new Vector2(), []);
+  const pilotBlend = useRef(0);
+  const turnLag = useRef(0);
+  const shader = useRef<ShaderMaterial>(null);
+  const launch = useRef<Launch | null>(null);
+  const geometry = useMemo(() => makeFlightGeometry(makeExplodePoint), []);
+  const initialUniforms = useMemo(() => ({
+    time: { value: 0 }, progress: { value: 0 }, pixelRatio: { value: 1 },
+    cursor: { value: new Vector2() }, trailingCursor: { value: new Vector2() }, activity: { value: 0 },
+    jump: { value: -Infinity }, star: { value: new Vector2() }, pointer: { value: new Vector2() }, viewportSize: { value: new Vector2() }
+  }), []);
 
-  const data = useMemo(() => {
-    const planet = new Float32Array(COUNT * 3);
-    const explode = new Float32Array(COUNT * 3);
-    const ship = new Float32Array(COUNT * 3);
-    const color = new Float32Array(COUNT * 3);
-    const geometry = new BufferGeometry();
-
-    const blue = new Color("#9fd8ff");
-    const white = new Color("#ffffff");
-    const amber = new Color("#ffd184");
-
-    for (let i = 0; i < COUNT; i += 1) {
-      const index = i * 3;
-      planet.set(makePlanetPoint(i), index);
-      explode.set(makeExplodePoint(i), index);
-      ship.set(makeShipPoint(i), index);
-
-      const tone = seeded(i + 1200);
-      const shipSection = seeded(i + 1000);
-      const c =
-        shipSection < 0.09
-          ? tone < 0.18
-            ? new Color("#ff4f57")
-            : amber
-          : shipSection > 0.96 && shipSection < 0.99
-            ? blue
-            : tone < 0.16
-              ? blue
-              : tone < 0.22
-                ? amber
-                : white;
-      color[index] = c.r;
-      color[index + 1] = c.g;
-      color[index + 2] = c.b;
+  useFrame(({ clock, gl, camera }, delta) => {
+    if (!shader.current || !ship.current) return;
+    const craft = ship.current;
+    const uniforms = shader.current.uniforms;
+    const progress = mix(uniforms.progress.value, progressRef.current, 1 - Math.exp(-delta * 14));
+    uniforms.progress.value = progress;
+    uniforms.time.value = clock.elapsedTime;
+    uniforms.pixelRatio.value = gl.getPixelRatio();
+    uniforms.viewportSize.value.set(size.width, size.height);
+    const target = globalPointer.current;
+    const elapsed = performance.now() - target.lastMove;
+    const strength = target.inside ? Math.exp(-Math.max(0, elapsed - 65) / 290) : 0;
+    if (uniforms.activity.value < 0.001 && strength > 0) {
+      uniforms.cursor.value.copy(target);
+      uniforms.trailingCursor.value.copy(target);
     }
-
-    geometry.setAttribute("position", new Float32BufferAttribute(planet.slice(), 3));
-    geometry.setAttribute("color", new Float32BufferAttribute(color, 3));
-    return { geometry, planet, explode, ship };
-  }, []);
-
-  useFrame(({ clock, pointer, camera }) => {
-    const progress = progressRef.current;
-    if (hyperdrive && hyperStart.current === null) hyperStart.current = clock.elapsedTime;
-    if (!hyperdrive) hyperStart.current = null;
-    const hyperTime = hyperStart.current === null ? 0 : clock.elapsedTime - hyperStart.current;
-    const hyperLaunch = ease(clamp01(hyperTime / 2.85));
-    const hyperFade = ease(clamp01((hyperTime - 2.55) / 0.72));
-    const attr = data.geometry.getAttribute("position") as Float32BufferAttribute;
-    const positions = attr.array as Float32Array;
-    const explodeBase = clamp01((progress - 0.12) / 0.32);
-    const shipBase = clamp01((progress - 0.38) / 0.28);
-    const assembly = ease(clamp01((progress - 0.62) / 0.13));
-    const interactive = ease(clamp01((progress - 0.78) / 0.14));
-    const steerX = globalPointer.current.x;
-    const bounds = getSceneScale(size.width / Math.max(1, size.height), tuning.trenchWidth);
-    const mobileComposition = size.width / Math.max(1, size.height) < 0.75
-      ? (1 - interactive) * ease(clamp01((progress - 0.34) / 0.18))
-      : 0;
-
-    for (let i = 0; i < COUNT; i += 1) {
-      const index = i * 3;
-      const delay = (seeded(i + 2800) - 0.5) * 0.18;
-      const wave = Math.sin(clock.elapsedTime * 1.4 + i * 0.035 + progress * 8) * 0.055;
-      const explodeT = ease(clamp01(explodeBase + delay + wave));
-      const shipT = ease(clamp01(shipBase + delay * 0.7 - wave * 0.45));
-      let x = mix(data.planet[index], data.explode[index], explodeT);
-      let y = mix(data.planet[index + 1], data.explode[index + 1], explodeT);
-      let z = mix(data.planet[index + 2], data.explode[index + 2], explodeT);
-
-      x = mix(x, data.ship[index], shipT);
-      y = mix(y, data.ship[index + 1], shipT);
-      z = mix(z, data.ship[index + 2], shipT);
-
-      const idleA = Math.sin(clock.elapsedTime * 0.72 + i * 0.017);
-      const idleB = Math.cos(clock.elapsedTime * 0.54 + i * 0.023);
-      const idleC = Math.sin(clock.elapsedTime * 0.43 + i * 0.031);
-      const flow = Math.max(0.006, 0.026 + explodeT * 0.052 - shipT * 0.068);
-      x += idleA * flow;
-      y += idleB * flow;
-      z += idleC * flow * 1.4;
-
-      const near = Math.max(0, 1 - Math.hypot(x - pointer.x * 3.6, y - pointer.y * 2.2) / 2.4);
-      const pull = near * interactive;
-      x += steerX * (interactive * 0.25 + pull * 0.08);
-      y += pointer.y * (interactive * 0.08 + pull * 0.06);
-      z += Math.sin(clock.elapsedTime * 2 + i * 0.01) * interactive * near * 0.42;
-
-      positions[index] = x;
-      positions[index + 1] = y;
-      positions[index + 2] = z;
+    uniforms.activity.value = mix(uniforms.activity.value, strength, 1 - Math.exp(-delta * 18));
+    if (target.inside) {
+      uniforms.cursor.value.lerp(target, 1 - Math.exp(-delta * 32));
+      uniforms.trailingCursor.value.lerp(target, 1 - Math.exp(-delta * 6));
     }
+    uniforms.pointer.value.lerp(target, 1 - Math.exp(-delta * 3));
+    const aspect = size.width / Math.max(1, size.height);
+    if (!hyperdrive) launch.current = null;
+    else launch.current ??= createLaunch(craft, aspect, clock.elapsedTime);
+    const path = launch.current;
+    const seconds = path ? clock.elapsedTime - path.time : 0;
+    jump.current = path ? seconds - starTime : -Infinity;
+    uniforms.jump.value = jump.current;
+    if (mask.current) mask.current.visible = progress >= 0.675 && jump.current < 0;
 
-    attr.needsUpdate = true;
+    const interactive = ease(clamp01((progress - 0.755) / 0.16));
+    const bounds = getSceneScale(aspect, tuning.trenchWidth);
+    const compact = size.width < 761 && size.height > size.width;
+    pilotBlend.current = clamp01(pilotBlend.current + delta * (inFlight ? 1.8 : -2.6));
+    const pilot = ease(pilotBlend.current);
+    steering.lerp(target, 1 - Math.exp(-delta * 7));
+    const dx = target.x - steering.x;
+    const dy = target.y - steering.y;
+    if (path) {
+      turnLag.current = 0;
+      uniforms.progress.value = 1;
+      uniforms.star.value.copy(path.star);
+      craft.scale.setScalar(path.sample(seconds, craft.position, craft.quaternion));
+    } else {
+      const hover = ease(clamp01((progress - 0.915) / 0.085));
+      // On Contact, bank into the drift and ease back as the ship catches
+      // up. Both plumes follow that same turn, even on fast pointer moves.
+      const drift = uniforms.pointer.value;
+      const lean = Math.tanh((steering.x - drift.x) * 3);
+      turnLag.current = mix(dx, 0.42 * lean, hover * (1 - pilot)) * interactive;
+      const x = shipOffset(size, progress, mix(steering.x, drift.x * 0.8, hover), bounds.steerX);
+      const y = mix(mix(tuning.directionY - (compact ? 0.73 : 0), compact ? -1.64 : -1.12, interactive),
+        (compact ? -1.54 + drift.y * 0.075 : -0.68 + drift.y * 0.22) + 0.065 * Math.sin(clock.elapsedTime * 1.4), hover);
+      const pitch = mix(1.06, 0.16, interactive) + hover * (0.49 + 0.12 * steering.y) + 0.06 * Math.sin(clock.elapsedTime * 0.8);
+      const yaw = -Math.atan2(x, camera.position.z) + 0.49 * (1 - interactive) + hover * (0.45 - 0.22 * steering.x);
+      const bank = mix(-0.21 * (1 - interactive) - 0.36 * steering.x * interactive,
+        -0.19 - 0.12 * steering.x - 0.23 * lean, hover);
+      const scale = (compact ? Math.min(0.58, aspect * 1.13) : Math.min(0.95, aspect * 0.54)) * (1 - 0.16 * interactive);
 
-    if (pointsRef.current) {
-      const globalShip = ease(clamp01(shipBase));
-      pointsRef.current.rotation.y = mix(-0.18 + progress * 0.35, -0.03, interactive);
-      pointsRef.current.rotation.x = mix(assembly * Math.PI * 0.5, 0, interactive);
-      pointsRef.current.rotation.z = 0;
-      const directionY = mix(0.18 - globalShip * 0.28, tuning.directionY, assembly);
-      pointsRef.current.position.y = mix(directionY - mobileComposition * 0.95, -1.45, interactive);
-      pointsRef.current.position.x = steerX * interactive * bounds.steerX;
-      pointsRef.current.position.z = -hyperLaunch * 18;
-      pointsRef.current.scale.setScalar(mix(1, 0.62, mobileComposition) * (1 - hyperLaunch * 0.84));
-    }
-
-    if (matRef.current) {
-      matRef.current.size = (0.015 + progress * 0.015 + interactive * 0.005) * (1 - hyperLaunch * 0.38);
-      matRef.current.opacity = (0.66 + progress * 0.24) * (1 - hyperFade);
+      // Map the pointer to the plane through the ship, reserving room for
+      // the wingtips and the top and bottom controls.
+      const halfHeight = Math.tan(43 * Math.PI / 360) * FLIGHT_DISTANCE;
+      const flightScale = Math.min(0.64, aspect * 0.59);
+      const limitX = halfHeight * aspect * 0.94 - flightScale * 1.95;
+      const flightX = Math.min(limitX, Math.max(-limitX, steering.x * halfHeight * aspect));
+      const flightY = FLIGHT_CAMERA_Y + Math.max(-0.56, Math.min(0.56, steering.y)) * halfHeight;
+      const flightYaw = -Math.atan2(flightX, FLIGHT_DISTANCE) - 0.22 * Math.tanh(dx * 3);
+      const flightPitch = 0.15 + Math.atan2(flightY - FLIGHT_CAMERA_Y, FLIGHT_DISTANCE) + 0.24 * Math.tanh(dy * 3);
+      const flightBank = -0.58 * Math.tanh(dx * 4) - 0.12 * steering.x;
+      craft.rotation.set(mix(pitch, flightPitch, pilot), mix(yaw, flightYaw, pilot), mix(bank, flightBank, pilot), "YXZ");
+      craft.position.set(mix(x, flightX, pilot), mix(y, flightY, pilot), craft.position.z * Math.exp(-delta * 12));
+      craft.scale.setScalar(mix(scale, flightScale, pilot));
     }
 
     const intro = ease(clamp01(clock.elapsedTime / 3.2));
-    const hyperShake = hyperLaunch * (1 - hyperFade);
-    camera.position.x += (mix(-0.92, 0, intro) + Math.sin(clock.elapsedTime * 28) * hyperShake * 0.025 - camera.position.x) * 0.024;
-    camera.position.z += (mix(8.25, 7.1 - progress * 1.45, intro) - camera.position.z) * 0.025;
-    camera.position.y += (mix(0.36, -0.08 - interactive * 0.45, intro) + Math.cos(clock.elapsedTime * 23) * hyperShake * 0.02 - camera.position.y) * 0.02;
-    const targetFov = mix(43, 68, hyperLaunch * (1 - hyperFade));
-    const perspectiveCamera = camera as PerspectiveCamera;
-    if (Math.abs(perspectiveCamera.fov - targetFov) > 0.01) {
-      perspectiveCamera.fov += (targetFov - perspectiveCamera.fov) * 0.08;
-      perspectiveCamera.updateProjectionMatrix();
+    const follow = 1 - Math.exp(-delta * 4);
+    camera.position.x = mix(mix(camera.position.x, -0.92 * (1 - intro), follow), 0, pilot);
+    camera.position.y = mix(mix(camera.position.y, mix(0.36, -0.08 - interactive * 0.45, intro), follow), FLIGHT_CAMERA_Y, pilot);
+    camera.position.z = mix(mix(camera.position.z, mix(8.25, 7.1 - progress * 1.45, intro), follow), FLIGHT_DISTANCE, pilot);
+    camera.lookAt(0.52 * (1 - intro) * (1 - pilot), mix(mix(0.1, -0.62, intro), FLIGHT_CAMERA_Y, pilot), -0.4);
+    if (seconds >= orbitTime) {
+      uniforms.progress.value = 0;
+      progressRef.current = 0;
+      pilotBlend.current = 0;
+      onOrbit();
     }
-    camera.lookAt(mix(0.52, 0, intro), mix(0.1, -0.62, intro), -0.4);
-  });
+  }, -1);
 
   return (
-    <points ref={pointsRef} geometry={data.geometry}>
-      <pointsMaterial
-        ref={matRef}
-        vertexColors
-        transparent
-        opacity={0.78}
-        size={0.022}
-        depthWrite={false}
-        blending={AdditiveBlending}
-      />
-    </points>
+    <>
+      <group ref={ship}>
+        {/* The hull dots render at clip depth 0. Write depth just behind
+            them before drawing the transparent background particle fields. */}
+        <mesh ref={mask}>
+          <bufferGeometry>
+            <bufferAttribute attach="attributes-position" args={[hull, 3]} />
+          </bufferGeometry>
+          <shaderMaterial side={DoubleSide} colorWrite={false}
+            vertexShader={`
+              void main() {
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+                gl_Position.z = 0.1 * gl_Position.w;
+              }
+            `}
+            fragmentShader="void main() { gl_FragColor = vec4(0.); }" />
+        </mesh>
+        <points geometry={geometry} frustumCulled={false}>
+          <shaderMaterial ref={shader} uniforms={initialUniforms} vertexShader={vertexShader} fragmentShader={fragmentShader}
+            transparent depthWrite={false} blending={AdditiveBlending} />
+        </points>
+        <BoosterTrail tuning={tuning} jump={jump} turnLag={turnLag} />
+      </group>
+      <EngineWake launch={launch} />
+    </>
   );
 }
 
-function ParticleGlow() {
+type JumpProps = { jump: RefObject<number> };
+
+function backdrop(jump: number) {
+  return 1 - ease(clamp01((jump + 0.86) / 0.84));
+}
+
+function ParticleGlow({ jump }: JumpProps) {
   const progressRef = usePageScroll();
   const ref = useRef<Points>(null);
   const matRef = useRef<PointsMaterial>(null);
@@ -372,7 +333,7 @@ function ParticleGlow() {
     const progress = progressRef.current;
     const appear = ease(clamp01((progress - 0.2) / 0.26));
     const clear = ease(clamp01((progress - 0.5) / 0.18));
-    const trench = ease(clamp01((progress - 0.82) / 0.12));
+    const trench = ease(clamp01((progress - 0.82) / 0.12)) * backdrop(jump.current);
     const active = Math.max(appear * (1 - clear), trench);
     if (ref.current) {
       ref.current.rotation.y = clock.elapsedTime * 0.025 + progress * 0.6;
@@ -381,7 +342,7 @@ function ParticleGlow() {
     }
     if (matRef.current) {
       matRef.current.opacity = appear * (1 - clear) * 0.15 + trench * 0.19;
-      matRef.current.size = 0.09 + progress * 0.025 + trench * 0.07;
+      matRef.current.size = 0.028 + progress * 0.01;
     }
   });
 
@@ -400,7 +361,7 @@ function ParticleGlow() {
   );
 }
 
-function TunnelField({ tuning }: { tuning: SceneTuning }) {
+function TunnelField({ tuning, jump }: JumpProps & { tuning: SceneTuning }) {
   const progressRef = usePageScroll();
   const { size } = useThree();
   const ref = useRef<Points>(null);
@@ -442,7 +403,8 @@ function TunnelField({ tuning }: { tuning: SceneTuning }) {
 
   useFrame((_, delta) => {
     const progress = progressRef.current;
-    const active = ease(clamp01((progress - 0.82) / 0.12));
+    const active = ease(clamp01((progress - 0.82) / 0.12)) * backdrop(jump.current);
+    if (!active && !ref.current?.visible) return;
     const attr = data.geometry.getAttribute("position") as Float32BufferAttribute;
     const positions = attr.array as Float32Array;
 
@@ -489,7 +451,7 @@ function TunnelField({ tuning }: { tuning: SceneTuning }) {
   );
 }
 
-function TrenchAtmosphere() {
+function TrenchAtmosphere({ jump }: JumpProps) {
   const progressRef = usePageScroll();
   const { size } = useThree();
   const ref = useRef<Points>(null);
@@ -531,7 +493,8 @@ function TrenchAtmosphere() {
 
   useFrame((_, delta) => {
     const progress = progressRef.current;
-    const active = ease(clamp01((progress - 0.82) / 0.12));
+    const active = ease(clamp01((progress - 0.82) / 0.12)) * backdrop(jump.current);
+    if (!active && !ref.current?.visible) return;
     const attr = data.geometry.getAttribute("position") as Float32BufferAttribute;
     const positions = attr.array as Float32Array;
 
@@ -564,7 +527,7 @@ function TrenchAtmosphere() {
           vertexColors
           transparent
           opacity={0}
-          size={0.13}
+          size={0.035}
           depthWrite={false}
           blending={AdditiveBlending}
         />
@@ -575,7 +538,7 @@ function TrenchAtmosphere() {
           vertexColors
           transparent
           opacity={0}
-          size={0.05}
+          size={0.02}
           depthWrite={false}
           blending={AdditiveBlending}
         />
@@ -584,269 +547,161 @@ function TrenchAtmosphere() {
   );
 }
 
-function seedBoosterParticle(
-  positions: Float32Array,
-  index: number,
-  particle: number,
-  cycle: number,
-  tuning: SceneTuning,
-  length = tuning.boostLength,
-  spread = tuning.boostSpread
-) {
-  const tail = seeded(particle + cycle + 2300);
-  const angle = seeded(particle + cycle + 2200) * Math.PI * 2;
-  const radius = Math.sqrt(seeded(particle + cycle + 2100)) * (0.018 + tail * spread);
-  positions[index] = Math.cos(angle) * radius;
-  positions[index + 1] = -0.16 + Math.sin(angle) * radius * 0.72;
-  positions[index + 2] = 1.12 + tail * length;
-}
-
-function BoosterTrail({ tuning, hyperdrive }: { tuning: SceneTuning; hyperdrive: boolean }) {
-  const progressRef = usePageScroll();
-  const globalPointer = useGlobalPointer();
-  const { size } = useThree();
+// Sample the actual nozzle positions at fixed intervals. A slow frame can
+// skip part of the climb without leaving a gap in either ribbon of dust.
+function EngineWake({ launch }: { launch: RefObject<Launch | null> }) {
   const ref = useRef<Points>(null);
-  const glowRef = useRef<Points>(null);
-  const matRef = useRef<PointsMaterial>(null);
-  const glowMatRef = useRef<PointsMaterial>(null);
-  const previousShipX = useRef(0);
-  const tailVelocity = useRef(0);
-  const hyperStart = useRef<number | null>(null);
-  const wasHyperdrive = useRef(false);
+  const material = useRef<ShaderMaterial>(null);
+  const last = useRef<Launch | null>(null);
   const data = useMemo(() => {
-    const count = 220;
-    const positions = new Float32Array(count * 3);
-    const colors = new Float32Array(count * 3);
-    const speeds = new Float32Array(count);
     const geometry = new BufferGeometry();
-    const glowGeometry = new BufferGeometry();
-    const yellow = new Color("#ffe27a");
-    const orange = new Color("#ff8a2a");
-    const red = new Color("#ff304f");
-
-    for (let i = 0; i < count; i += 1) {
-      const index = i * 3;
-      seedBoosterParticle(positions, index, i, 0, tuning);
-      speeds[i] = 0.1 + seeded(i + 2400) * 0.16;
-
-      const t = seeded(i + 2500);
-      const color = t < 0.28 ? yellow : t < 0.72 ? orange : red;
-      colors[index] = color.r;
-      colors[index + 1] = color.g;
-      colors[index + 2] = color.b;
-    }
-
-    geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-    geometry.setAttribute("color", new Float32BufferAttribute(colors, 3));
-    glowGeometry.setAttribute("position", new Float32BufferAttribute(positions.slice(), 3));
-    glowGeometry.setAttribute("color", new Float32BufferAttribute(colors, 3));
-    return { geometry, glowGeometry, speeds, count };
-  }, [tuning.boostLength, tuning.boostSpread]);
-
-  useFrame(({ clock }, delta) => {
-    const progress = progressRef.current;
-    if (hyperdrive && hyperStart.current === null) hyperStart.current = clock.elapsedTime;
-    if (!hyperdrive) hyperStart.current = null;
-    const hyperTime = hyperStart.current === null ? 0 : clock.elapsedTime - hyperStart.current;
-    const hyperStretch = ease(clamp01(hyperTime / 1.55));
-    const hyperLaunch = ease(clamp01(hyperTime / 2.85));
-    const hyperFade = ease(clamp01((hyperTime - 2.55) / 0.72));
-    const boostLength = mix(tuning.boostLength, 3.85, hyperStretch);
-    const boostSpread = mix(tuning.boostSpread, tuning.boostSpread * 2.1 + 0.07, hyperStretch);
-    const shipPlacement = ease(clamp01((progress - 0.78) / 0.14));
-    const active = ease(clamp01((progress - 0.96) / 0.035));
-    const bounds = getSceneScale(size.width / Math.max(1, size.height), tuning.trenchWidth);
-    const shipY = mix(0.18 - clamp01((progress - 0.54) / 0.32) * 0.28, -1.45, shipPlacement);
-    const shipX = globalPointer.current.x * shipPlacement * bounds.steerX;
-    const rawVelocity = clamp01(0.5 + (shipX - previousShipX.current) / Math.max(delta, 0.001) / 16) * 16 - 8;
-
-    if (active > 0.02) {
-      tailVelocity.current += (rawVelocity - tailVelocity.current) * Math.min(1, delta * 11);
-    } else {
-      tailVelocity.current = 0;
-    }
-    previousShipX.current = shipX;
-
-    if (hyperdrive && !wasHyperdrive.current) {
-      for (const geometry of [data.geometry, data.glowGeometry]) {
-        const attr = geometry.getAttribute("position") as Float32BufferAttribute;
-        const positions = attr.array as Float32Array;
-        for (let i = 0; i < data.count; i += 1) {
-          seedBoosterParticle(positions, i * 3, i, Math.floor(hyperTime * 10000), tuning, boostLength, boostSpread);
-        }
-        attr.needsUpdate = true;
-      }
-    }
-    wasHyperdrive.current = hyperdrive;
-
-    for (const geometry of [data.geometry, data.glowGeometry]) {
-      const attr = geometry.getAttribute("position") as Float32BufferAttribute;
-      const positions = attr.array as Float32Array;
-      for (let i = 0; i < data.count; i += 1) {
-        const index = i * 3;
-        const tailness = clamp01((positions[index + 2] - 1.12) / Math.max(0.01, boostLength));
-        positions[index] -= tailVelocity.current * tailness * delta * tuning.boostLag;
-        positions[index] += Math.sin(i * 0.41) * active * delta * 0.012 * tailness;
-        positions[index + 1] += Math.cos(i * 0.29) * active * delta * 0.008 * tailness;
-        positions[index + 2] += data.speeds[i] * active * delta * (1 + hyperStretch * 42);
-        if (positions[index + 2] > 1.12 + boostLength) {
-          seedBoosterParticle(positions, index, i, Math.floor((progress + hyperTime) * 10000), tuning, boostLength, boostSpread);
+    const samples = 2400;
+    const count = samples * 4;
+    const positions = new Float32BufferAttribute(new Float32Array(count * 3), 3);
+    const grains = new Float32BufferAttribute(new Float32Array(count * 2), 2);
+    for (let j = 0; j < count; j++) grains.setXY(j, j / count * starTime, seeded(j + 45));
+    geometry.setAttribute("position", positions);
+    geometry.setAttribute("grain", grains);
+    const point = new Vector3();
+    const origin = new Vector3();
+    const rotation = new Quaternion();
+    function trace(path: Launch) {
+      for (let i = 0; i < samples; i++) {
+        const scale = path.sample(i / samples * starTime, origin, rotation);
+        for (let j = i * 4; j < (i + 1) * 4; j++) {
+          const radius = 0.012 + 0.155 * seeded(j) ** 3;
+          const angle = seeded(j + count) * Math.PI * 2;
+          point.set((j % 2 ? engineX : -engineX) + Math.cos(angle) * radius, Math.sin(angle) * radius, engineZ);
+          point.multiplyScalar(scale).applyQuaternion(rotation).add(origin);
+          positions.setXYZ(j, point.x, point.y, point.z);
         }
       }
-      attr.needsUpdate = true;
+      positions.needsUpdate = true;
     }
+    const uniforms = { seconds: { value: 0 }, pixelRatio: { value: 1 } };
+    return { geometry, uniforms, trace };
+  }, []);
 
-    if (ref.current) {
-      ref.current.visible = active > 0.02;
-      ref.current.position.x = shipX;
-      ref.current.position.y = shipY;
-      ref.current.position.z = -hyperLaunch * 18;
-      ref.current.rotation.x = 0;
-      ref.current.rotation.z = 0;
+  useFrame(({ clock, gl }) => {
+    if (!ref.current) return;
+    const path = launch.current;
+    const t = path ? clock.elapsedTime - path.time : 0;
+    ref.current.visible = !!path && t < starTime + 0.72;
+    if (!path || !ref.current.visible) return;
+    if (path !== last.current) {
+      data.trace(path);
+      last.current = path;
     }
-    if (glowRef.current) {
-      glowRef.current.visible = active > 0.02;
-      glowRef.current.position.x = shipX;
-      glowRef.current.position.y = shipY;
-      glowRef.current.position.z = -hyperLaunch * 18;
-      glowRef.current.rotation.x = 0;
-    }
-    if (matRef.current) {
-      matRef.current.opacity = active * (0.4 + hyperStretch * 0.38) * (1 - hyperFade);
-      matRef.current.size = 0.018 + hyperStretch * 0.026;
-    }
-    if (glowMatRef.current) {
-      glowMatRef.current.opacity = active * (0.12 + hyperStretch * 0.24) * (1 - hyperFade);
-      glowMatRef.current.size = 0.055 + hyperStretch * 0.075;
+    if (material.current) {
+      material.current.uniforms.seconds.value = t;
+      material.current.uniforms.pixelRatio.value = gl.getPixelRatio();
     }
   });
 
   return (
-    <>
-      <points ref={glowRef} geometry={data.glowGeometry}>
-        <pointsMaterial
-          ref={glowMatRef}
-          vertexColors
-          transparent
-          opacity={0}
-          size={0.055}
-          depthWrite={false}
-          blending={AdditiveBlending}
-        />
-      </points>
-      <points ref={ref} geometry={data.geometry}>
-        <pointsMaterial
-          ref={matRef}
-          vertexColors
-          transparent
-          opacity={0}
-          size={0.018}
-          depthWrite={false}
-          blending={AdditiveBlending}
-        />
-      </points>
-    </>
+    <points ref={ref} geometry={data.geometry} frustumCulled={false}>
+      <shaderMaterial ref={material} uniforms={data.uniforms} transparent depthWrite={false} blending={AdditiveBlending}
+        vertexShader={`
+          uniform float seconds;
+          uniform float pixelRatio;
+          attribute vec2 grain;
+          varying vec4 light;
+          void main() {
+            float age = seconds - grain.x;
+            float fade = step(0., age) * (1. - smoothstep(0., 0.72, age));
+            vec3 color = grain.y > 0.86 ? vec3(1.,0.74,0.40) : vec3(0.38,0.73,1.);
+            light = vec4(color, fade * (0.3 + grain.y * 0.7));
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+            gl_PointSize = (1.5 + grain.y * 1.2) * pixelRatio;
+          }
+        `}
+        fragmentShader={`
+          varying vec4 light;
+          void main() {
+            float d = length(gl_PointCoord - 0.5) * 2.;
+            gl_FragColor = vec4(light.rgb, light.a * (1. - smoothstep(0.,1.,d)));
+          }
+        `} />
+    </points>
   );
 }
 
-function seedHyperStreak(
-  positions: Float32Array,
-  index: number,
-  streak: number,
-  aspect: number,
-  length: number,
-  cycle: number
-) {
-  const z = 2.2 - seeded(streak + cycle + 7100) * 14;
-  const distance = 6.4 - z;
-  const halfHeight = Math.tan((43 * Math.PI) / 360) * distance;
-  const x = (seeded(streak + cycle + 7200) - 0.5) * halfHeight * aspect * 1.9;
-  const y = (seeded(streak + cycle + 7300) - 0.5) * halfHeight * 1.9;
-  positions[index] = x;
-  positions[index + 1] = y;
-  positions[index + 2] = z;
-  positions[index + 3] = x;
-  positions[index + 4] = y;
-  positions[index + 5] = z - length;
-}
-
-function HyperdriveStreaks({ hyperdrive }: { hyperdrive: boolean }) {
-  const { size } = useThree();
-  const ref = useRef<LineSegments>(null);
-  const matRef = useRef<LineBasicMaterial>(null);
-  const startedAt = useRef<number | null>(null);
-  const data = useMemo(() => {
-    const count = 850;
-    const positions = new Float32Array(count * 6);
-    const colors = new Float32Array(count * 6);
+// Both exhaust plumes share the ship's local transform, including bank and launch.
+function BoosterTrail({ tuning, jump, turnLag }: {
+  tuning: SceneTuning;
+  jump: RefObject<number>;
+  turnLag: RefObject<number>;
+}) {
+  const progress = usePageScroll();
+  const group = useRef<Group>(null);
+  const core = useRef<PointsMaterial>(null);
+  const glow = useRef<PointsMaterial>(null);
+  const smoothedProgress = useRef(0);
+  const geometry = useMemo(() => {
+    const count = 1100;
+    const positions = new Float32BufferAttribute(new Float32Array(count * 3), 3);
+    const colors = new Float32BufferAttribute(new Float32Array(count * 3), 3);
     const geometry = new BufferGeometry();
-    const aspect = size.width / Math.max(1, size.height);
-    const cyan = new Color("#a5ecff");
-    const violet = new Color("#b59aff");
-    const blue = new Color("#6f92ff");
-
-    for (let i = 0; i < count; i += 1) {
-      const index = i * 6;
-      seedHyperStreak(positions, index, i, aspect, 0.12, 0);
-      const color = seeded(i + 7400) < 0.48 ? cyan : seeded(i + 7500) < 0.8 ? violet : blue;
-      for (let channel = 0; channel < 2; channel += 1) {
-        colors[index + channel * 3] = color.r;
-        colors[index + channel * 3 + 1] = color.g;
-        colors[index + channel * 3 + 2] = color.b;
-      }
+    for (let i = 0; i < count; i++) {
+      const tone = seeded(i + 2500);
+      colors.setXYZ(i, 0.13 + 0.8 * tone, 0.41 + 0.57 * tone, 1);
     }
-
-    geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-    geometry.setAttribute("color", new Float32BufferAttribute(colors, 3));
-    return { geometry, count, aspect };
-  }, [size.width, size.height]);
+    geometry.setAttribute("position", positions);
+    geometry.setAttribute("color", colors);
+    return geometry;
+  }, []);
 
   useFrame(({ clock }, delta) => {
-    if (hyperdrive && startedAt.current === null) startedAt.current = clock.elapsedTime;
-    if (!hyperdrive) startedAt.current = null;
-    const elapsed = startedAt.current === null ? 0 : clock.elapsedTime - startedAt.current;
-    const stretch = ease(clamp01(elapsed / 1.4));
-    const fade = ease(clamp01((elapsed - 2.75) / 0.72));
-    const active = hyperdrive ? 1 - fade : 0;
-    const attr = data.geometry.getAttribute("position") as Float32BufferAttribute;
-    const positions = attr.array as Float32Array;
-    const length = 0.12 + stretch * 3.6;
+    if (!group.current || !core.current || !glow.current) return;
+    const time = clock.elapsedTime;
+    const stretch = ease(clamp01((jump.current + boostLead) / 0.42));
+    if (jump.current >= 0) smoothedProgress.current = 0;
+    smoothedProgress.current = mix(smoothedProgress.current, progress.current, 1 - Math.exp(-delta * 14));
+    const active = ease(clamp01((smoothedProgress.current - 0.632) / 0.055)) * (1 - ease(clamp01((jump.current + 0.2) / 0.2)));
+    group.current.visible = active > 0;
+    if (!group.current.visible) return;
 
-    if (hyperdrive) {
-      for (let i = 0; i < data.count; i += 1) {
-        const index = i * 6;
-        positions[index + 2] += delta * (2.1 + stretch * 18);
-        positions[index + 5] = positions[index + 2] - length;
-        if (positions[index + 2] > 3.8) {
-          seedHyperStreak(positions, index, i, data.aspect, length, Math.floor(elapsed * 10000));
-        }
-      }
-      attr.needsUpdate = true;
+    const length = tuning.boostLength * (0.68 + 0.68 * ease(clamp01((progress.current - 0.76) / 0.16)) + stretch * 6);
+    const positions = geometry.getAttribute("position");
+    for (let i = 0; i < positions.count; i++) {
+      const t = (seeded(i + 2200) + time * (1.6 + seeded(i + 2700))) % 1;
+      const angle = seeded(i + 2300) * Math.PI * 2;
+      const radius = Math.sqrt(seeded(i + 2100)) * tuning.boostSpread * 0.27 * (1 - t * 0.95);
+      const bend = -turnLag.current * tuning.boostLag * t * t;
+      positions.setXYZ(i, (i % 2 ? engineX : -engineX) + Math.cos(angle) * radius + bend,
+        Math.sin(angle) * radius, engineZ + t * length * (0.15 + seeded(i + 2400) * 0.85));
     }
-
-    if (ref.current) ref.current.visible = active > 0.02;
-    if (matRef.current) matRef.current.opacity = active * (0.32 + stretch * 0.5);
+    positions.needsUpdate = true;
+    // Keep the flare readable as perspective shrinks the nozzles.
+    core.current.size = 0.021 + 0.016 * stretch;
+    glow.current.size = 0.072 + 0.032 * stretch;
+    core.current.opacity = active * (0.64 + stretch * 0.36);
+    glow.current.opacity = active * (0.06 + stretch * 0.05);
   });
 
   return (
-    <lineSegments ref={ref} geometry={data.geometry}>
-      <lineBasicMaterial ref={matRef} vertexColors transparent opacity={0} blending={AdditiveBlending} depthWrite={false} />
-    </lineSegments>
+    <group ref={group}>
+      {/* The live jets start in front of the hull's background mask.
+          Only the older wake should disappear when the ship crosses it. */}
+      <points geometry={geometry} frustumCulled={false}>
+        <pointsMaterial ref={core} vertexColors transparent fog={false} depthTest={false} depthWrite={false} blending={AdditiveBlending} />
+      </points>
+      <points geometry={geometry} frustumCulled={false}>
+        <pointsMaterial ref={glow} vertexColors transparent fog={false} depthTest={false} depthWrite={false} blending={AdditiveBlending} />
+      </points>
+    </group>
   );
 }
 
-function Field({ tuning, hyperdrive }: { tuning: SceneTuning; hyperdrive: boolean }) {
+function Field(props: FlightProps) {
+  const jump = useRef(-starTime);
   return (
     <>
-      <color attach="background" args={["#010309"]} />
       <fog attach="fog" args={["#010309", 5, 13]} />
-      <ambientLight intensity={0.3} />
-      <ParticleGlow />
-      <TunnelField tuning={tuning} />
-      <TrenchAtmosphere />
-      <BoosterTrail tuning={tuning} hyperdrive={hyperdrive} />
-      <HyperdriveStreaks hyperdrive={hyperdrive} />
-      <ParticleSculpture tuning={tuning} hyperdrive={hyperdrive} />
+      <ParticleGlow jump={jump} />
+      <TunnelField tuning={props.tuning} jump={jump} />
+      <TrenchAtmosphere jump={jump} />
+      <ParticleSculpture {...props} jump={jump} />
     </>
   );
 }
@@ -904,7 +759,7 @@ function SceneTuningPanel({
   );
 }
 
-export default function DotSpaceExperience({ hyperdrive = false }: { hyperdrive?: boolean }) {
+export default function DotSpaceExperience(props: SceneProps) {
   const [tuning, setTuning] = useState(DEFAULT_TUNING);
   const [tuneMode, setTuneMode] = useState(false);
 
@@ -916,11 +771,12 @@ export default function DotSpaceExperience({ hyperdrive = false }: { hyperdrive?
     <>
       <Canvas
         className="dot-canvas"
+        aria-hidden="true"
         camera={{ position: [0, 0, 7.1], fov: 43, near: 0.1, far: 40 }}
         dpr={[1, 1.65]}
-        gl={{ antialias: true, powerPreference: "high-performance" }}
+        gl={{ alpha: true, antialias: true, powerPreference: "high-performance" }}
       >
-        <Field tuning={tuning} hyperdrive={hyperdrive} />
+        <Field tuning={tuning} {...props} />
       </Canvas>
       {tuneMode ? (
         <SceneTuningPanel

@@ -1,24 +1,20 @@
-import WorkInProgress from "../../components/WorkInProgress";
+import PageNav, { Arrow } from "../../components/PageNav";
+import { linkedin } from "../../components/portfolio";
+
+export const metadata = { title: "Contact | Matt Hullstrung" };
 
 export default function ContactPage() {
-  return <WorkInProgress section="Contact" />;
-}
-
-/* Placeholder content retained for future development.
-function ContactContent() {
   return (
-    <main className="subpage">
-      <PageNav />
-      <section className="subpage-hero">
-        <p>Contact</p>
-        <h1>Open channel.</h1>
-      </section>
-      <section className="contact-panel">
-        <a href="mailto:matthew@example.com">matthew@example.com</a>
-        <a href="https://linkedin.com/in/matthewhullstrung">LinkedIn</a>
-        <a href="https://github.com/matthewhullstrung">GitHub</a>
+    <main className="secondary personal">
+      <PageNav active="contact" />
+      <section className="story">
+        <p className="eyebrow">Contact</p>
+        <h1>Let’s talk<span>.</span></h1>
+        <p className="summary">Have a project in mind? Send me a message on LinkedIn. I’d love to hear what you’re working on.</p>
+        <div className="actions">
+          <a className="primary" href={linkedin}>LinkedIn <Arrow /></a>
+        </div>
       </section>
     </main>
   );
 }
-*/
