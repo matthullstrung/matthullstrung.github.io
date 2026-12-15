@@ -19,6 +19,7 @@ export const vertexShader = `
   uniform vec2 trailingCursor;
   uniform float activity;
   uniform vec2 viewportSize;
+  uniform bool compact;
   attribute float seed;
   varying vec3 tint;
   varying float visibility;
@@ -57,7 +58,6 @@ export const vertexShader = `
       if(p.z < 0.) tint *= 0.12;
     }
 
-    bool compact = viewportSize.x < 761. && viewportSize.y > viewportSize.x;
     float size = compact ? min(viewportSize.x * 0.24,viewportSize.y*0.128) :
       min(viewportSize.x * 0.154,viewportSize.y * 0.28);
     vec2 center = compact ? vec2(0.54,0.315) : vec2(0.765,0.514);

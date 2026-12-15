@@ -5,7 +5,7 @@ import { fragmentShader, makeFlightGeometry, vertexShader } from "./flightGeomet
 import { boostLead, createLaunch, cameraDistance as FLIGHT_DISTANCE, cameraY as FLIGHT_CAMERA_Y, orbitTime, starTime, type Launch } from "./launch";
 import { engineX, engineZ, hullTriangles } from "./spaceplane";
 import { journeyProgress } from "./journey";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   AdditiveBlending,
   BufferGeometry,
@@ -104,16 +104,25 @@ function useGlobalPointer() {
       pointer.current.x = 0;
       pointer.current.y = 0;
     };
-    const updatePointer = (event: PointerEvent) => update(event.clientX, event.clientY);
+    const updatePointer = (event: PointerEvent) => {
+      // Touch also fires pointer events. Handle it once, below, so a mouse
+      // can keep steering over the controls without a tap doing the same.
+      if (event.pointerType !== "touch") update(event.clientX, event.clientY);
+    };
     const updateTouch = (event: TouchEvent) => {
-      const touch = event.touches[0];
+      // Touch.target stays where the gesture began. A second thumb on
+      // Hyperdrive must not take over from the finger steering the ship.
+      const touch = Array.from(event.touches).find(({ target }) =>
+        !(target instanceof Element && target.closest(".flight-controls"))
+      );
       if (touch) update(touch.clientX, touch.clientY);
+      else leave();
     };
 
     window.addEventListener("blur", leave);
     document.addEventListener("pointerleave", leave);
-    window.addEventListener("touchend", leave);
-    window.addEventListener("touchcancel", leave);
+    window.addEventListener("touchend", updateTouch);
+    window.addEventListener("touchcancel", updateTouch);
     window.addEventListener("pointermove", updatePointer, { passive: true });
     window.addEventListener("pointerdown", updatePointer, { passive: true });
     window.addEventListener("touchstart", updateTouch, { passive: true });
@@ -121,8 +130,8 @@ function useGlobalPointer() {
     return () => {
       window.removeEventListener("blur", leave);
       document.removeEventListener("pointerleave", leave);
-      window.removeEventListener("touchend", leave);
-      window.removeEventListener("touchcancel", leave);
+      window.removeEventListener("touchend", updateTouch);
+      window.removeEventListener("touchcancel", updateTouch);
       window.removeEventListener("pointermove", updatePointer);
       window.removeEventListener("pointerdown", updatePointer);
       window.removeEventListener("touchstart", updateTouch);
@@ -146,10 +155,8 @@ function makeExplodePoint(i: number) {
   ];
 }
 
-function shipOffset(size: { width: number; height: number }, progress: number, steer: number, limit: number) {
+function shipOffset(aspect: number, compact: boolean, progress: number, steer: number, limit: number) {
   const turn = ease(clamp01((progress - 0.78) / 0.14));
-  const compact = size.width < 761 && size.height > size.width;
-  const aspect = size.width / size.height;
   const offset = compact ? 0 : aspect * 1.08;
   const travel = Math.min(aspect * (compact ? 0.32 : 0.21), limit * (compact ? 0.25 : 0.11));
   return offset + steer * turn * travel;
@@ -161,7 +168,18 @@ type FlightProps = SceneProps & { tuning: SceneTuning };
 function ParticleSculpture({ tuning, hyperdrive, inFlight, onOrbit, jump }: FlightProps & { jump: RefObject<number> }) {
   const progressRef = usePageScroll();
   const globalPointer = useGlobalPointer();
-  const { size } = useThree();
+  const { size, gl } = useThree();
+  const stacked = useRef(false);
+  useLayoutEffect(() => {
+    // Media queries include the scrollbar, but the drawing surface does not.
+    // Use the page's layout for both the ship and the planet.
+    const syncLayout = () => {
+      stacked.current = getComputedStyle(gl.domElement).getPropertyValue("--stacked-scene").trim() === "1";
+    };
+    syncLayout();
+    window.addEventListener("resize", syncLayout);
+    return () => window.removeEventListener("resize", syncLayout);
+  }, [gl]);
   const ship = useRef<Group>(null);
   const mask = useRef<Mesh>(null);
   const hull = useMemo(hullTriangles, []);
@@ -172,12 +190,13 @@ function ParticleSculpture({ tuning, hyperdrive, inFlight, onOrbit, jump }: Flig
   const launch = useRef<Launch | null>(null);
   const geometry = useMemo(() => makeFlightGeometry(makeExplodePoint), []);
   const initialUniforms = useMemo(() => ({
+    compact: { value: false },
     time: { value: 0 }, progress: { value: 0 }, pixelRatio: { value: 1 },
     cursor: { value: new Vector2() }, trailingCursor: { value: new Vector2() }, activity: { value: 0 },
     jump: { value: -Infinity }, star: { value: new Vector2() }, pointer: { value: new Vector2() }, viewportSize: { value: new Vector2() }
   }), []);
 
-  useFrame(({ clock, gl, camera }, delta) => {
+  useFrame(({ clock, camera }, delta) => {
     if (!shader.current || !ship.current) return;
     const craft = ship.current;
     const uniforms = shader.current.uniforms;
@@ -210,7 +229,8 @@ function ParticleSculpture({ tuning, hyperdrive, inFlight, onOrbit, jump }: Flig
 
     const interactive = ease(clamp01((progress - 0.755) / 0.16));
     const bounds = getSceneScale(aspect, tuning.trenchWidth);
-    const compact = size.width < 761 && size.height > size.width;
+    const compact = stacked.current;
+    uniforms.compact.value = compact;
     pilotBlend.current = clamp01(pilotBlend.current + delta * (inFlight ? 1.8 : -2.6));
     const pilot = ease(pilotBlend.current);
     steering.lerp(target, 1 - Math.exp(-delta * 7));
@@ -228,7 +248,7 @@ function ParticleSculpture({ tuning, hyperdrive, inFlight, onOrbit, jump }: Flig
       const drift = uniforms.pointer.value;
       const lean = Math.tanh((steering.x - drift.x) * 3);
       turnLag.current = mix(dx, 0.42 * lean, hover * (1 - pilot)) * interactive;
-      const x = shipOffset(size, progress, mix(steering.x, drift.x * 0.8, hover), bounds.steerX);
+      const x = shipOffset(aspect, compact, progress, mix(steering.x, drift.x * 0.8, hover), bounds.steerX);
       const y = mix(mix(tuning.directionY - (compact ? 0.73 : 0), compact ? -1.64 : -1.12, interactive),
         (compact ? -1.54 + drift.y * 0.075 : -0.68 + drift.y * 0.22) + 0.065 * Math.sin(clock.elapsedTime * 1.4), hover);
       const pitch = mix(1.06, 0.16, interactive) + hover * (0.49 + 0.12 * steering.y) + 0.06 * Math.sin(clock.elapsedTime * 0.8);
